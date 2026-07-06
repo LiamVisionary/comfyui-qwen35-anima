@@ -1536,6 +1536,10 @@ class LoadQwen35AnimaCLIP:
                     "step": 0.1,
                     "tooltip": "Additional uniform scale factor applied AFTER calibration (if enabled). Usually leave at 1.0 when calibration is on.",
                 }),
+                "execution_device": (["auto", "cpu", "mps"], {
+                    "default": "auto",
+                    "tooltip": "Where to run the Qwen3.5 text encoder. Auto follows ComfyUI; MPS can make uncached prompt encodes much faster on Apple Silicon if supported.",
+                }),
             }
         }
 
@@ -1544,7 +1548,7 @@ class LoadQwen35AnimaCLIP:
     CATEGORY = "loaders/Anima"
     TITLE = "Load Qwen3.5 CLIP (Anima)"
 
-    def load_clip(self, clip_name, use_calibration=True, use_alignment=False, alignment_strength=1.0, output_scale=1.0):
+    def load_clip(self, clip_name, use_calibration=True, use_alignment=False, alignment_strength=1.0, output_scale=1.0, execution_device="auto"):
         import folder_paths
         import safetensors.torch
 
@@ -1582,12 +1586,44 @@ class LoadQwen35AnimaCLIP:
             torch.tensor(v.shape).prod().item() for v in sd.values()
         )
 
+        model_options = {}
+        if execution_device == "mps":
+            if not torch.backends.mps.is_available():
+                raise RuntimeError("Qwen3.5 execution_device=mps was requested, but torch MPS is not available.")
+            mps_device = torch.device("mps")
+            model_options.update({
+                "load_device": mps_device,
+                "initial_device": mps_device,
+                "offload_device": torch.device("cpu"),
+            })
+        elif execution_device == "cpu":
+            cpu_device = torch.device("cpu")
+            model_options.update({
+                "load_device": cpu_device,
+                "initial_device": cpu_device,
+                "offload_device": cpu_device,
+            })
+
         # Create CLIP object
         clip = comfy.sd.CLIP(
             target=clip_target,
             state_dict=[sd],
             parameters=param_count,
+            model_options=model_options,
         )
+        clip.forge_couple_cache_id = {
+            "node": "LoadQwen35AnimaCLIP",
+            "clip_name": clip_name,
+            "execution_device": execution_device,
+            "clip_size": os.path.getsize(clip_path),
+            "clip_mtime_ns": os.stat(clip_path).st_mtime_ns,
+            "use_calibration": bool(use_calibration),
+            "use_alignment": bool(use_alignment),
+            "alignment_strength": float(alignment_strength),
+            "output_scale": float(output_scale),
+            "dtype_llama": str(detect.get("dtype_llama")),
+            "quantized": bool(detect.get("llama_quantization_metadata") is not None),
+        }
 
         # Apply settings to the loaded model
         try:
